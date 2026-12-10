@@ -113,6 +113,7 @@ pre{background:#f1efe9;padding:8px 10px;border-radius:6px;overflow:auto;max-heig
 <label>User message</label><textarea id="c-user">When will my order arrive?</textarea>
 <button class="go" onclick="doChat()">Send</button><div id="c-out"></div></section>
 
+<details open><summary>Latency this session</summary><div id="lat"><span class="hint">Run any test and timings appear here.</span></div></details>
 <details><summary>Raw request log</summary><pre id="log"></pre></details>
 </main>
 <script>
@@ -125,8 +126,13 @@ TABS.forEach(([id,n],i)=>{const b=document.createElement('button');b.textContent
 function show(id){TABS.forEach(([t])=>{$('p-'+t).classList.toggle('on',t===id);$('tab-'+t).classList.toggle('on',t===id)})}show('agent');
 $('key').value=sessionStorage.getItem('k')||'';$('key').oninput=()=>sessionStorage.setItem('k',$('key').value);
 function log(s){$('log').textContent=new Date().toLocaleTimeString()+'  '+s+'\n'+$('log').textContent}
-async function api(path,opt={}){const t0=performance.now();const r=await fetch(path,{...opt,headers:{Authorization:'Bearer '+key(),...(opt.headers||{})}});const t=(performance.now()-t0)/1000;log(`${opt.method||'GET'} ${path} -> ${r.status} (${t.toFixed(2)}s)`);return{r,t}}
+async function api(path,opt={}){const t0=performance.now();const r=await fetch(path,{...opt,headers:{Authorization:'Bearer '+key(),...(opt.headers||{})}});const t=(performance.now()-t0)/1000;log(`${opt.method||'GET'} ${path} -> ${r.status} (${t.toFixed(2)}s)`);if(r.ok)recLat(path,t);return{r,t}}
 async function checkKey(){if(!key()){$('keystat').textContent='Paste a key first';return}const {r}=await api('/v1/models');$('keystat').textContent=r.status===200?'Key works':'Rejected ('+r.status+'). New keys take ~30 s to start working.'}
+const LAT={};const LNAME={'/v1/audio/transcriptions':'Listen (STT)','/v1/audio/speech':'Speak (TTS)','/v1/chat/completions':'Chat (LLM)','/v1/models':'Models'};
+function pct(a,q){const b=[...a].sort((x,y)=>x-y);return b[Math.min(b.length-1,Math.floor(q*b.length))]}
+function recLat(path,t){const k=LNAME[path]||path;(LAT[k]=LAT[k]||[]).push(t);drawLat()}
+function drawLat(){const rows=Object.entries(LAT).map(([k,a])=>`<tr><td>${k}</td><td>${a.length}</td><td>${Math.min(...a).toFixed(2)}</td><td>${pct(a,.5).toFixed(2)}</td><td>${pct(a,.95).toFixed(2)}</td><td>${Math.max(...a).toFixed(2)}</td></tr>`).join('');$('lat').innerHTML='<table><tr><th>Endpoint</th><th>Calls</th><th>Min s</th><th>Median s</th><th>p95 s</th><th>Max s</th></tr>'+rows+'</table><p class="hint">Time until the response arrives, measured in your browser (includes the hop through this server). Speak is time to first audio byte.</p>'}
+function latLine(label,t,tot){const w=Math.max(1,Math.round(t/tot*30));return label.padEnd(22)+'#'.repeat(w)+' '+t.toFixed(2)+' s'}
 function step(box,title,body,cls,t){const d=document.createElement('div');d.className='step '+(cls||'');const h=document.createElement('h4');h.textContent=title+' ';if(t!=null){const s=document.createElement('span');s.className='t';s.textContent=t.toFixed(2)+' s';h.appendChild(s)}d.appendChild(h);if(body!=null){const p=document.createElement('pre');p.textContent=typeof body==='string'?body:JSON.stringify(body,null,2);d.appendChild(p)}box.appendChild(d);d.scrollIntoView({block:'nearest'});return d}
 async function jerr(r){const t=await r.text();try{return JSON.stringify(JSON.parse(t),null,2)}catch(e){return t.slice(0,400)}}
 // ---- recording -> WAV
@@ -157,15 +163,15 @@ async function doChat(){const o=$('c-out');o.textContent='';const {r,t}=await ch
 const ORDERS={A1042:{status:'in transit',eta:'tomorrow'},B2001:{status:'delivered',eta:'yesterday'}};
 function runTool(n,a){if(n==='lookup_order'){const k=String(a.order_id||'').toUpperCase().replace(/[^A-Z0-9]/g,'');return ORDERS[k]||{error:'order not found'}}if(n==='transfer_to_human')return{result:'transferring',queue_wait_seconds:20};return{error:'unknown tool'}}
 let hist=[];function resetAgent(){hist=[];$('a-out').textContent=''}
-function agentRec(){toggleRec($('a-rec'),async blob=>{const o=$('a-out');const t0=performance.now();const {r,t}=await listenCall(blob,$('a-lang').value,$('a-kw').value,'json','a.wav');if(!r.ok){step(o,'Listen error '+r.status,await jerr(r),'err',t);return}const j=await r.json();const you=step(o,'You said (Listen)',j.text||'(nothing heard)','you',t);agentTurn(j.text,t0)})}
+function agentRec(){toggleRec($('a-rec'),async blob=>{const o=$('a-out');const t0=performance.now();const {r,t}=await listenCall(blob,$('a-lang').value,$('a-kw').value,'json','a.wav');if(!r.ok){step(o,'Listen error '+r.status,await jerr(r),'err',t);return}const j=await r.json();const you=step(o,'You said (Listen)',j.text||'(nothing heard)','you',t);agentTurn(j.text,t0,t)})}
 function agentText(){const v=$('a-text').value.trim();if(!v)return;$('a-text').value='';const o=$('a-out');step(o,'You typed',v,'you');agentTurn(v,performance.now())}
-async function agentTurn(text,t0){const o=$('a-out');if(!text)return;if(!hist.length)hist=[{role:'system',content:$('a-sys').value}];hist.push({role:'user',content:text});
+async function agentTurn(text,t0,tListen){const o=$('a-out');if(!text)return;const parts=[];if(tListen)parts.push(['Listen (STT)',tListen]);if(!hist.length)hist=[{role:'system',content:$('a-sys').value}];hist.push({role:'user',content:text});
  let reply='';for(let i=0;i<4;i++){const {r,t}=await chatCall($('a-model').value,hist,true);if(!r.ok){step(o,'LLM error '+r.status,await jerr(r),'err',t);return}const j=await r.json(),m=j.choices[0].message;
-  if(m.tool_calls&&m.tool_calls.length){step(o,'Agent decides: call a tool',m.tool_calls.map(c=>c.function.name+'('+c.function.arguments+')').join('\n'),'',t);hist.push({role:'assistant',content:m.content||null,tool_calls:m.tool_calls});
+  if(m.tool_calls&&m.tool_calls.length){parts.push(['LLM decides (tool)',t]);step(o,'Agent decides: call a tool',m.tool_calls.map(c=>c.function.name+'('+c.function.arguments+')').join('\n'),'',t);hist.push({role:'assistant',content:m.content||null,tool_calls:m.tool_calls});
    for(const c of m.tool_calls){let args={};try{args=JSON.parse(c.function.arguments)}catch(e){}const res=runTool(c.function.name,args);step(o,'Tool result (mock system)',res);hist.push({role:'tool',tool_call_id:c.id,content:JSON.stringify(res)})}}
-  else{reply=(m.content||'').trim();hist.push({role:'assistant',content:reply});step(o,'Agent replies',reply,'',t);break}}
+  else{reply=(m.content||'').trim();hist.push({role:'assistant',content:reply});parts.push(['LLM writes reply',t]);step(o,'Agent replies',reply,'',t);break}}
  if(!reply)return;const {r,t}=await speakCall(reply,$('a-voice').value,'mp3');if(!r.ok){step(o,'Speak error '+r.status,await jerr(r),'err',t);return}
- const b=await r.blob();const a=document.createElement('audio');a.controls=true;a.src=URL.createObjectURL(b);a.autoplay=true;const s=step(o,'Agent speaks (Speak)','first audio after '+r.headers.get('x-atlas-first-audio-ms')+' ms\nwhole turn so far: '+((performance.now()-t0)/1000).toFixed(1)+' s','',t);s.appendChild(a)}
+ const b=await r.blob();const a=document.createElement('audio');a.controls=true;a.src=URL.createObjectURL(b);a.autoplay=true;const s=step(o,'Agent speaks (Speak)','first audio after '+r.headers.get('x-atlas-first-audio-ms')+' ms\nwhole turn so far: '+((performance.now()-t0)/1000).toFixed(1)+' s','',t);s.appendChild(a);parts.push(['Speak first audio',t]);const sum=parts.reduce((x,p)=>x+p[1],0);step(o,'Turn latency (voice to first audio): '+sum.toFixed(2)+' s',parts.map(p=>latLine(p[0],p[1],sum)).join('\n')+'\n(whole turn incl. download: '+((performance.now()-t0)/1000).toFixed(2)+' s)','')}
 if(location.protocol==='file:')document.body.insertAdjacentHTML('afterbegin','<p style="background:#fde;padding:8px 20px;margin:0">Open this through atlas_ui.py (http://localhost:8765), not as a file.</p>');
 </script></body></html>'''
 
