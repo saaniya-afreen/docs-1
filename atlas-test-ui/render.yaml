@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: atlas-test-ui
+    runtime: python
+    rootDir: atlas-test-ui
+    plan: free
+    buildCommand: echo "no dependencies"
+    startCommand: python atlas_ui.py
+    healthCheckPath: /
